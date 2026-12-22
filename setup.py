@@ -33,7 +33,10 @@ else:
 
 setup(
     name='peewee',
-    packages=['playhouse', 'peewee-stubs'],
+    packages=['playhouse', 'peewee-stubs', 'peewee_kingbase',
+              'peewee_kingbase.playhouse',
+              'peewee_kingbase.playhouse.dialects'],
     py_modules=['peewee', 'pwiz'],
-    package_data={'peewee-stubs': ['*.pyi']},
+    package_data={'peewee-stubs': ['*.pyi'],
+                  'peewee_kingbase': ['README.md']},
     ext_modules=ext_modules)
