@@ -6,10 +6,10 @@
 
 ## 安装
 
-从本分支安装 Peewee 与插件：
+在包含本插件的源码目录安装 Peewee 与插件：
 
 ```bash
-python -m pip install 'git+https://github.com/king-db/peewee-kb.git@4.2.6_kingbase'
+python -m pip install .
 ```
 
 同步连接另需在同一 Python 环境安装与金仓客户端库匹配的 `ksycopg2`。
@@ -23,8 +23,6 @@ python -m pip install 'git+https://github.com/king-db/peewee-kb.git@4.2.6_kingba
 ```python
 import os
 from peewee import AutoField, TextField
-import os
-from peewee import IntegerField, TextField
 from peewee_kingbase import create_database
 
 db = create_database('appdb', mode='mysql', host='127.0.0.1', port=54323,
@@ -50,6 +48,8 @@ with db.connection_context():
 ## 异步连接与事务
 
 ```python
+import os
+from peewee import IntegerField, TextField
 from peewee_kingbase import create_database
 
 db = create_database('appdb', mode='oracle', async_=True, pool_size=10,
@@ -84,5 +84,34 @@ async def query_items():
 应用如需复用原生 `playhouse.db_url.connect()`，须显式调用插件的
 `register_database()`。模型生成命令为 `python -m peewee_kingbase.kingbase_pwiz`。
 
-插件回归用例位于仓库根目录的 `tests/kingbase/`。其中 `test_*.py` 可离线运行；
-`run_*_live.py` 和 `smoke_*.py` 需要独立的三模式测试实例与环境配置。
+## 测试说明
+
+插件用例位于仓库根目录的 `tests/kingbase/`。离线测试检查三模式入口分发、
+迁移器选择、反射类型映射与 URL 参数处理，无需数据库：
+
+```bash
+PEEWEE_CLEAN_SOURCE="$PWD" python -m unittest discover \
+    -s tests/kingbase -p 'test_*.py'
+```
+
+实库测试使用独立的 MySQL、Oracle、SQL Server 兼容模式实例。运行前设置
+`KINGBASE_HOST`、`KINGBASE_DB`、`KINGBASE_USER`、`KINGBASE_PASSWORD`、
+`KINGBASE_MYSQL_PORT`、`KINGBASE_ORACLE_PORT`、`KINGBASE_SQLSERVER_PORT`；
+如果某模式使用不同的库或账号，可另设 `KINGBASE_<MODE>_ADMIN_DB`、
+`KINGBASE_<MODE>_HOST`、`KINGBASE_<MODE>_USER`、
+`KINGBASE_<MODE>_PASSWORD`。账号需能在测试库建表、建索引和删除测试表。
+本地凭据请放在仓库外或 Git 忽略的环境配置中，不要提交到 PR。
+
+```bash
+python tests/kingbase/run_migration_reflection_live.py
+PEEWEE_CLEAN_SOURCE="$PWD" python tests/kingbase/smoke_clean_peewee.py
+```
+
+`run_migration_reflection_live.py` 在三模式各创建一张随机命名的临时测试表，
+分别验证两组场景：新增可空列后，原有行保持不变，写入值可回读且反射结果与
+生成模型包含新列；为已有列新增唯一索引后，目录反射能识别索引，重复值写入
+被拒绝且原行未改变。脚本结束时删除测试表。可用
+`KINGBASE_TEST_MODES=mysql,oracle,sqlserver` 指定运行模式。
+`smoke_clean_peewee.py` 另外覆盖三模式的模型 CRUD、迁移、反射、DataSet、
+模型生成、同步/异步 URL 和事务调用。实库用例的成功标准是所有断言通过；
+数据库未连接或缺少建表权限应记录为环境失败，不计作功能通过。
