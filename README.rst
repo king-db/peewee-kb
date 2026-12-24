@@ -52,6 +52,184 @@ backends can be installed using the following instead:
     pip install peewee[aiomysql]  # Install peewee with aiomysql.
     pip install peewee[asyncpg]  # Install peewee with asyncpg.
 
+KingbaseES 方言插件（Peewee 4.2.6）
+-----------------------------
+
+本仓库的 ``4.2.6_kingbase`` 适配在根目录提供 ``peewee_kingbase`` 包，
+支持 KingbaseES 的 MySQL、Oracle 和 SQL Server 兼容模式。应用继续使用
+Peewee 的模型、查询和事务接口；插件负责选择对应方言。原有 SQLite、MySQL、
+PostgreSQL 等 Peewee 用法不需要导入此插件。
+
+安装与驱动
+~~~~~
+
+在本仓库根目录运行 ``python -m pip install .``，将 Peewee 4.2.6 与
+``peewee_kingbase`` 安装到同一个 Python 环境。同步和异步连接按需安装各自驱动；
+数据库地址、账号及密码由应用配置，不包含在插件包内。
+
+同步连接
+^^^^
+
+同步连接使用 KingbaseES 提供的 ``ksycopg2``。安装与 Python 和客户端库匹配的
+驱动包，并确保其依赖的 KingbaseES 客户端库可加载。例如：
+
+.. code-block:: console
+
+    python -m pip install .
+    python -m pip install /path/to/ksycopg2-compatible.whl
+
+异步连接
+^^^^
+
+异步连接使用 `king-db/asynckb <https://github.com/king-db/asynckb>`_；
+``greenlet`` 用于 Peewee 异步模型接口与异步执行间的切换，不是数据库驱动。
+可以安装与当前 Python 和平台匹配的 ``asynckb`` wheel；若从仓库源码安装，
+需要可用的编译工具及该驱动声明的构建依赖。
+
+.. code-block:: console
+
+    python -m pip install .
+    python -m pip install greenlet
+    python -m pip install "git+https://github.com/king-db/asynckb.git"
+    python -m pip check
+
+三种模式共用下面的调用方式。``mode`` 只能是 ``mysql``、``oracle`` 或
+``sqlserver``，应与目标实例的 ``SHOW database_mode`` 返回值一致；端口和
+数据库名使用实际部署值。连接失败或模式不匹配会报错，不会切换实例模式。
+
+同步连接、增删改查与事务
+~~~~~~~~~~~~
+
+下例适用于需要用 Peewee 模型管理业务表的同步应用。生产环境中由配置系统提供
+``KINGBASE_*`` 变量；示例表名仅用于演示。
+
+.. code-block:: python
+
+    import os
+    from peewee import IntegerField, TextField
+    from peewee_kingbase import create_database
+
+    db = create_database(
+        os.environ['KINGBASE_DB'], mode='mysql',
+        host=os.environ['KINGBASE_HOST'],
+        port=int(os.environ['KINGBASE_MYSQL_PORT']),
+        user=os.environ['KINGBASE_USER'],
+        password=os.environ['KINGBASE_PASSWORD'])
+
+    class Item(db.Model):
+        id = IntegerField(primary_key=True)
+        name = TextField()
+
+    with db.connection_context():
+        db.create_tables([Item], safe=True)
+        with db.atomic():
+            Item.create(id=1, name='new')
+            assert Item.get_by_id(1).name == 'new'
+            Item.update(name='ready').where(Item.id == 1).execute()
+            assert Item.get_by_id(1).name == 'ready'
+            Item.delete().where(Item.id == 1).execute()
+
+将 ``mode`` 和端口改为目标 Oracle 或 SQL Server 实例即可复用模型调用。
+生产表的创建、删除应由应用的建表或迁移流程统一管理。
+
+异步连接、增删改查与事务
+~~~~~~~~~~~~
+
+异步应用仍使用相同的模型字段和查询语义，通过 ``async_=True`` 选择异步
+连接池。模型写入与读取使用 Peewee 的异步方法，事务仍使用 ``atomic()``。
+
+.. code-block:: python
+
+    import asyncio
+    import os
+    from peewee import IntegerField, TextField
+    from peewee_kingbase import create_database
+
+    db = create_database(
+        os.environ['KINGBASE_DB'], mode='mysql', async_=True, pool_size=5,
+        host=os.environ['KINGBASE_HOST'],
+        port=int(os.environ['KINGBASE_MYSQL_PORT']),
+        user=os.environ['KINGBASE_USER'],
+        password=os.environ['KINGBASE_PASSWORD'])
+
+    class Item(db.Model):
+        id = IntegerField(primary_key=True)
+        name = TextField()
+
+    async def main():
+        try:
+            await db.aconnect()
+            await db.acreate_tables([Item], safe=True)
+            async with db.atomic():
+                item = await Item.acreate(id=1, name='new')
+                assert (await Item.aget_by_id(1)).name == 'new'
+                item.name = 'ready'
+                await item.asave()
+                assert (await Item.aget_by_id(1)).name == 'ready'
+                await item.adelete_instance()
+        finally:
+            await db.close_pool()
+
+    asyncio.run(main())
+
+迁移与反射
+~~~~~
+
+已有表增加列时，使用插件迁移器与 Peewee 原有的 ``migrate()`` 调用；
+迁移后的目录和模型字段可由插件反射器核对。以下代码以已经连接的同步
+``db`` 和已存在的 ``item`` 表为例：
+
+.. code-block:: python
+
+    from peewee import TextField
+    from playhouse.migrate import migrate
+    from peewee_kingbase.playhouse.kingbase_migrate import SchemaMigrator
+    from peewee_kingbase.playhouse.kingbase_reflection import Introspector
+
+    migrator = SchemaMigrator.from_database(db)
+    migrate(migrator.add_column('item', 'note', TextField(null=True)))
+
+    inspector = Introspector.from_database(db)
+    catalog = inspector.introspect(table_names=['item'])
+    assert 'note' in catalog.columns['item']
+    reflected = inspector.generate_models(table_names=['item'])['item']
+    assert 'note' in reflected._meta.fields
+
+迁移和目录反射使用同步连接。需要按 Peewee ``DataSet`` 方式访问表时，
+可从 ``peewee_kingbase.playhouse.kingbase_dataset`` 导入 ``DataSet``；
+模型生成工具为 ``python -m peewee_kingbase.kingbase_pwiz``。
+插件的同步和异步 URL 入口分别是
+``peewee_kingbase.playhouse.kingbase_db_url.connect()`` 和 ``aconnect()``。
+
+测试说明
+~~~~
+
+插件专项用例位于 ``tests/kingbase/``。离线测试覆盖三模式入口、配置参数、
+迁移器和反射器选择、SQL 编译及异常边界，不要求启动 KingbaseES：
+
+.. code-block:: console
+
+    python -m unittest discover -s tests/kingbase -p 'test_*.py' -q
+
+实库用例需分别准备 MySQL、Oracle、SQL Server 兼容模式实例，并设置
+``KINGBASE_HOST``、``KINGBASE_DB``、``KINGBASE_USER``、
+``KINGBASE_PASSWORD`` 及各模式的 ``KINGBASE_<MODE>_PORT``。
+不同实例可单独设置 ``KINGBASE_<MODE>_HOST``、
+``KINGBASE_<MODE>_USER``、``KINGBASE_<MODE>_PASSWORD`` 和
+``KINGBASE_<MODE>_ADMIN_DB``。测试账号须有创建、修改和删除测试表的权限。
+不要将本地凭据提交到仓库。
+
+.. code-block:: console
+
+    PEEWEE_CLEAN_SOURCE="$PWD" python tests/kingbase/smoke_clean_peewee.py
+    python tests/kingbase/run_migration_reflection_live.py
+
+第一项验证三模式同步和异步模型 CRUD、事务、URL、迁移、反射、DataSet
+及模型生成；第二项在三模式分别新建临时表，验证新增可空列后的旧行保留、
+新值回读和模型反射，以及新增唯一索引后的目录识别与重复值拒绝。
+每项用例同时核对实际数据库结果，完成后清理测试表；连接或权限失败
+应作为环境错误单独记录，不记为功能通过。
+
 Examples
 --------
 
