@@ -216,172 +216,22 @@ PostgreSQL 等 Peewee 用法不需要导入此插件。
 ``KINGBASE_PASSWORD`` 及各模式的 ``KINGBASE_<MODE>_PORT``。
 不同实例可单独设置 ``KINGBASE_<MODE>_HOST``、
 ``KINGBASE_<MODE>_USER``、``KINGBASE_<MODE>_PASSWORD`` 和
-``KINGBASE_<MODE>_ADMIN_DB``。测试账号须有创建、修改和删除测试表的权限。
-不要将本地凭据提交到仓库。
+``KINGBASE_<MODE>_ADMIN_DB``。
+测试账号须有创建、修改和删除测试表的权限。
 
 .. code-block:: console
 
     PEEWEE_CLEAN_SOURCE="$PWD" python tests/kingbase/smoke_clean_peewee.py
     python tests/kingbase/run_migration_reflection_live.py
 
-第一项验证三模式同步和异步模型 CRUD、事务、URL、迁移、反射、DataSet
-及模型生成；第二项在三模式分别新建临时表，验证新增可空列后的旧行保留、
-新值回读和模型反射，以及新增唯一索引后的目录识别与重复值拒绝。
-每项用例同时核对实际数据库结果，完成后清理测试表；连接或权限失败
-应作为环境错误单独记录，不记为功能通过。
+* ``smoke_clean_peewee.py``：验证三种模式下同步与异步 CRUD、事务、URL 连接、迁移、反射、DataSet 及模型生成。
+* ``run_migration_reflection_live.py``：在三种模式下分别创建临时表，验证新增可空列后的旧行保留、新值回读与模型反射，以及新增唯一索引后的目录识别与重复值拒绝。
+用例会在校验实际数据库结果后自动清理测试表；若出现连接或权限异常，应作为环境问题单独排查，不计为功能通过。
 
-Examples
---------
+文档与社区资源
+--------------
 
-Defining models is similar to Django or SQLAlchemy:
-
-.. code-block:: python
-
-    from peewee import *
-    import datetime
-
-
-    db = SqliteDatabase('my_database.db')
-
-    class BaseModel(Model):
-        class Meta:
-            database = db
-
-    class User(BaseModel):
-        username = CharField(unique=True)
-
-    class Tweet(BaseModel):
-        user = ForeignKeyField(User, backref='tweets')
-        message = TextField()
-        created_date = DateTimeField(default=datetime.datetime.now)
-        is_published = BooleanField(default=True)
-
-Connect to the database and create tables:
-
-.. code-block:: python
-
-    db.connect()
-    db.create_tables([User, Tweet])
-
-Create a few rows:
-
-.. code-block:: python
-
-    charlie = User.create(username='charlie')
-    huey = User(username='huey')
-    huey.save()
-
-    # No need to set `is_published` or `created_date` since they
-    # will just use the default values we specified.
-    Tweet.create(user=charlie, message='My first tweet')
-
-Queries are expressive and composable:
-
-.. code-block:: python
-
-    # A simple query selecting a user.
-    User.get(User.username == 'charlie')
-
-    # Get tweets created by one of several users.
-    usernames = ['charlie', 'huey', 'mickey']
-    users = User.select().where(User.username.in_(usernames))
-    tweets = Tweet.select().where(Tweet.user.in_(users))
-
-    # We could accomplish the same using a JOIN:
-    tweets = (Tweet
-              .select()
-              .join(User)
-              .where(User.username.in_(usernames)))
-
-    # How many tweets were published today?
-    tweets_today = (Tweet
-                    .select()
-                    .where(
-                        (Tweet.created_date >= datetime.date.today()) &
-                        (Tweet.is_published == True))
-                    .count())
-
-    # Paginate the user table and show me page 3 (users 41-60).
-    User.select().order_by(User.username).paginate(3, 20)
-
-    # Order users by the number of tweets they've created:
-    tweet_ct = fn.Count(Tweet.id)
-    users = (User
-             .select(User, tweet_ct.alias('ct'))
-             .join(Tweet, JOIN.LEFT_OUTER)
-             .group_by(User)
-             .order_by(tweet_ct.desc()))
-
-    # Do an atomic update (for illustrative purposes only, imagine a simple
-    # table for tracking a "count" associated with each URL). We don't want to
-    # naively get the save in two separate steps since this is prone to race
-    # conditions.
-    Counter.update(count=Counter.count + 1).where(Counter.url == request.url).execute()
-
-Check out the `example twitter app <http://docs.peewee-orm.com/en/latest/peewee/example.html>`_.
-
-Asyncio
--------
-
-.. code-block:: python
-
-    import asyncio
-    from peewee import *
-    from playhouse.pwasyncio import AsyncPostgresqlDatabase
-
-    db = AsyncPostgresqlDatabase('my_app')
-
-    class User(db.Model):
-        username = CharField(unique=True)
-
-    class Tweet(db.Model):
-        user = ForeignKeyField(User, backref='tweets')
-        message = TextField()
-
-    async def main():
-        async with db:
-            await db.acreate_tables([User, Tweet])
-
-            # Queries are awaited on the event loop using asyncpg.
-            huey = await User.acreate(username='huey')
-            tweet = await Tweet.acreate(user=huey, message='meow')
-
-            async with db.atomic():
-                tweet.message = 'purr'
-                await tweet.asave()
-
-            # Create a query - nothing is executed yet.
-            query = Tweet.select(Tweet, User).join(User)
-
-            # Execute and buffer the results.
-            tweets = await query.aexecute()  # Or: await db.list(query)
-            for tweet in tweets:
-                print(tweet.user.username, '->', tweet.message)
-
-            # Streaming results via server-side cursor.
-            async for tweet in db.iterate(query):
-                print(tweet.user.username, '->', tweet.message)
-
-        await db.close_pool()
-
-    asyncio.run(main())
-
-See the `asyncio docs <https://docs.peewee-orm.com/en/latest/peewee/asyncio.html>`_
-for details.
-
-Learning more
--------------
-
-Check the `documentation <http://docs.peewee-orm.com/>`_ for more examples.
-
-Specific question? Come hang out in the #peewee channel on irc.libera.chat, or post to the mailing list, http://groups.google.com/group/peewee-orm . If you would like to report a bug, `create a new issue <https://github.com/coleifer/peewee/issues/new>`_ on GitHub.
-
-Still want more info?
----------------------
-
-.. image:: https://media.charlesleifer.com/blog/photos/wat.jpg
-
-I've written a number of blog posts about building applications and web-services with peewee (and usually Flask). If you'd like to see some real-life applications that use peewee, the following resources may be useful:
+通用的模型定义、复杂查询、关联关系与 Web 框架集成用法与上游 Peewee 保持一致，可参考官方文档：
 
 * `Building a note-taking app with Flask and Peewee <https://charlesleifer.com/blog/saturday-morning-hack-a-little-note-taking-app-with-flask/>`_ as well as `Part 2 <https://charlesleifer.com/blog/saturday-morning-hacks-revisiting-the-notes-app/>`_ and `Part 3 <https://charlesleifer.com/blog/saturday-morning-hacks-adding-full-text-search-to-the-flask-note-taking-app/>`_.
 * `Analytics web service built with Flask and Peewee <https://charlesleifer.com/blog/saturday-morning-hacks-building-an-analytics-app-with-flask/>`_.
