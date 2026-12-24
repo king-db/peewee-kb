@@ -1,6 +1,7 @@
 include CHANGELOG.md
 include LICENSE
 include README.rst
+include peewee_kingbase/README.md
 include TODO.rst
 include pyproject.toml
 include runtests.py
