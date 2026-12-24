@@ -83,14 +83,14 @@ PostgreSQL 等 Peewee 用法不需要导入此插件。
 
 异步连接使用 `king-db/asynckb <https://github.com/king-db/asynckb>`_；
 ``greenlet`` 用于 Peewee 异步模型接口与异步执行间的切换，不是数据库驱动。
-可以安装与当前 Python 和平台匹配的 ``asynckb`` wheel；若从仓库源码安装，
-需要可用的编译工具及该驱动声明的构建依赖。
+安装与当前 Python 和平台匹配的 ``asynckb`` 驱动包。驱动源码尚未合入上述
+仓库时，使用交付的 wheel；不要将尚未合入的源码地址作为安装来源。
 
 .. code-block:: console
 
     python -m pip install .
     python -m pip install greenlet
-    python -m pip install "git+https://github.com/king-db/asynckb.git"
+    python -m pip install /path/to/asynckb-compatible.whl
     python -m pip check
 
 三种模式共用下面的调用方式。``mode`` 只能是 ``mysql``、``oracle`` 或
@@ -176,8 +176,8 @@ PostgreSQL 等 Peewee 用法不需要导入此插件。
 ~~~~~
 
 已有表增加列时，使用插件迁移器与 Peewee 原有的 ``migrate()`` 调用；
-迁移后的目录和模型字段可由插件反射器核对。以下代码以已经连接的同步
-``db`` 和已存在的 ``item`` 表为例：
+迁移后的目录和模型字段可由插件反射器核对。以下代码沿用上面的同步
+``db`` 和 ``Item`` 模型，在临时测试表上验证旧行保留、新列写入和反射：
 
 .. code-block:: python
 
@@ -186,14 +186,22 @@ PostgreSQL 等 Peewee 用法不需要导入此插件。
     from peewee_kingbase.playhouse.kingbase_migrate import SchemaMigrator
     from peewee_kingbase.playhouse.kingbase_reflection import Introspector
 
-    migrator = SchemaMigrator.from_database(db)
-    migrate(migrator.add_column('item', 'note', TextField(null=True)))
+    with db.connection_context():
+        db.create_tables([Item], safe=True)
+        Item.create(id=2, name='before')
 
-    inspector = Introspector.from_database(db)
-    catalog = inspector.introspect(table_names=['item'])
-    assert 'note' in catalog.columns['item']
-    reflected = inspector.generate_models(table_names=['item'])['item']
-    assert 'note' in reflected._meta.fields
+        migrator = SchemaMigrator.from_database(db)
+        migrate(migrator.add_column('item', 'note', TextField(null=True)))
+        assert Item.get_by_id(2).name == 'before'
+        db.execute_sql('UPDATE "item" SET "note" = %s WHERE "id" = %s',
+                       ('after', 2))
+
+        inspector = Introspector.from_database(db)
+        catalog = inspector.introspect(table_names=['item'])
+        assert 'note' in catalog.columns['item']
+        reflected = inspector.generate_models(table_names=['item'])['item']
+        assert 'note' in reflected._meta.fields
+        assert reflected.get_by_id(2).note == 'after'
 
 迁移和目录反射使用同步连接。需要按 Peewee ``DataSet`` 方式访问表时，
 可从 ``peewee_kingbase.playhouse.kingbase_dataset`` 导入 ``DataSet``；
@@ -204,34 +212,204 @@ PostgreSQL 等 Peewee 用法不需要导入此插件。
 测试说明
 ~~~~
 
-插件专项用例位于 ``tests/kingbase/``。离线测试覆盖三模式入口、配置参数、
-迁移器和反射器选择、SQL 编译及异常边界，不要求启动 KingbaseES：
+插件专项用例位于 ``tests/kingbase/``。先在仓库根目录安装插件；运行
+全部专项用例前，按“异步连接”一节安装 ``greenlet``。
+
+单元测试（无需数据库）
+^^^^^^^^^^^
+
+覆盖三模式入口、配置参数、迁移器和反射器选择、SQL 编译及异常边界：
 
 .. code-block:: console
 
     python -m unittest discover -s tests/kingbase -p 'test_*.py' -q
 
-实库用例需分别准备 MySQL、Oracle、SQL Server 兼容模式实例，并设置
+冒烟测试与连库测试均需分别准备 MySQL、Oracle、SQL Server 兼容模式实例，
+并设置
 ``KINGBASE_HOST``、``KINGBASE_DB``、``KINGBASE_USER``、
 ``KINGBASE_PASSWORD`` 及各模式的 ``KINGBASE_<MODE>_PORT``。
 不同实例可单独设置 ``KINGBASE_<MODE>_HOST``、
 ``KINGBASE_<MODE>_USER``、``KINGBASE_<MODE>_PASSWORD`` 和
-``KINGBASE_<MODE>_ADMIN_DB``。
-测试账号须有创建、修改和删除测试表的权限。
+``KINGBASE_<MODE>_ADMIN_DB``。测试账号须有创建、修改和删除测试表的权限。
+冒烟测试还需同时安装 ``ksycopg2``、``greenlet`` 和 ``asynckb``。
+不要将本地凭据提交到仓库。
+
+冒烟测试（三模式连库）
+^^^^^^^^^^^
+
+在仓库根目录执行以下命令。脚本逐模式验证同步和异步 CRUD、事务、URL
+连接、迁移、反射、DataSet 及模型生成，并打印每种模式的通过信息：
 
 .. code-block:: console
 
     PEEWEE_CLEAN_SOURCE="$PWD" python tests/kingbase/smoke_clean_peewee.py
+
+迁移与反射实库测试
+^^^^^^^^^
+
+在同一环境执行以下命令。脚本在三种模式下分别创建临时表，验证新增
+可空列后的旧行保留、新值回读和模型反射，以及新增唯一索引后的目录识别
+与重复值拒绝：
+
+.. code-block:: console
+
     python tests/kingbase/run_migration_reflection_live.py
 
-* ``smoke_clean_peewee.py``：验证三种模式下同步与异步 CRUD、事务、URL 连接、迁移、反射、DataSet 及模型生成。
-* ``run_migration_reflection_live.py``：在三种模式下分别创建临时表，验证新增可空列后的旧行保留、新值回读与模型反射，以及新增唯一索引后的目录识别与重复值拒绝。
-用例会在校验实际数据库结果后自动清理测试表；若出现连接或权限异常，应作为环境问题单独排查，不计为功能通过。
+两项实库脚本均核对实际数据库结果并清理临时测试表。连接或权限失败
+应作为环境错误单独记录，不记为功能通过。
 
-文档与社区资源
---------------
+Examples
+--------
 
-通用的模型定义、复杂查询、关联关系与 Web 框架集成用法与上游 Peewee 保持一致，可参考官方文档：
+Defining models is similar to Django or SQLAlchemy:
+
+.. code-block:: python
+
+    from peewee import *
+    import datetime
+
+
+    db = SqliteDatabase('my_database.db')
+
+    class BaseModel(Model):
+        class Meta:
+            database = db
+
+    class User(BaseModel):
+        username = CharField(unique=True)
+
+    class Tweet(BaseModel):
+        user = ForeignKeyField(User, backref='tweets')
+        message = TextField()
+        created_date = DateTimeField(default=datetime.datetime.now)
+        is_published = BooleanField(default=True)
+
+Connect to the database and create tables:
+
+.. code-block:: python
+
+    db.connect()
+    db.create_tables([User, Tweet])
+
+Create a few rows:
+
+.. code-block:: python
+
+    charlie = User.create(username='charlie')
+    huey = User(username='huey')
+    huey.save()
+
+    # No need to set `is_published` or `created_date` since they
+    # will just use the default values we specified.
+    Tweet.create(user=charlie, message='My first tweet')
+
+Queries are expressive and composable:
+
+.. code-block:: python
+
+    # A simple query selecting a user.
+    User.get(User.username == 'charlie')
+
+    # Get tweets created by one of several users.
+    usernames = ['charlie', 'huey', 'mickey']
+    users = User.select().where(User.username.in_(usernames))
+    tweets = Tweet.select().where(Tweet.user.in_(users))
+
+    # We could accomplish the same using a JOIN:
+    tweets = (Tweet
+              .select()
+              .join(User)
+              .where(User.username.in_(usernames)))
+
+    # How many tweets were published today?
+    tweets_today = (Tweet
+                    .select()
+                    .where(
+                        (Tweet.created_date >= datetime.date.today()) &
+                        (Tweet.is_published == True))
+                    .count())
+
+    # Paginate the user table and show me page 3 (users 41-60).
+    User.select().order_by(User.username).paginate(3, 20)
+
+    # Order users by the number of tweets they've created:
+    tweet_ct = fn.Count(Tweet.id)
+    users = (User
+             .select(User, tweet_ct.alias('ct'))
+             .join(Tweet, JOIN.LEFT_OUTER)
+             .group_by(User)
+             .order_by(tweet_ct.desc()))
+
+    # Do an atomic update (for illustrative purposes only, imagine a simple
+    # table for tracking a "count" associated with each URL). We don't want to
+    # naively get the save in two separate steps since this is prone to race
+    # conditions.
+    Counter.update(count=Counter.count + 1).where(Counter.url == request.url).execute()
+
+Check out the `example twitter app <http://docs.peewee-orm.com/en/latest/peewee/example.html>`_.
+
+Asyncio
+-------
+
+.. code-block:: python
+
+    import asyncio
+    from peewee import *
+    from playhouse.pwasyncio import AsyncPostgresqlDatabase
+
+    db = AsyncPostgresqlDatabase('my_app')
+
+    class User(db.Model):
+        username = CharField(unique=True)
+
+    class Tweet(db.Model):
+        user = ForeignKeyField(User, backref='tweets')
+        message = TextField()
+
+    async def main():
+        async with db:
+            await db.acreate_tables([User, Tweet])
+
+            # Queries are awaited on the event loop using asyncpg.
+            huey = await User.acreate(username='huey')
+            tweet = await Tweet.acreate(user=huey, message='meow')
+
+            async with db.atomic():
+                tweet.message = 'purr'
+                await tweet.asave()
+
+            # Create a query - nothing is executed yet.
+            query = Tweet.select(Tweet, User).join(User)
+
+            # Execute and buffer the results.
+            tweets = await query.aexecute()  # Or: await db.list(query)
+            for tweet in tweets:
+                print(tweet.user.username, '->', tweet.message)
+
+            # Streaming results via server-side cursor.
+            async for tweet in db.iterate(query):
+                print(tweet.user.username, '->', tweet.message)
+
+        await db.close_pool()
+
+    asyncio.run(main())
+
+See the `asyncio docs <https://docs.peewee-orm.com/en/latest/peewee/asyncio.html>`_
+for details.
+
+Learning more
+-------------
+
+Check the `documentation <http://docs.peewee-orm.com/>`_ for more examples.
+
+Specific question? Come hang out in the #peewee channel on irc.libera.chat, or post to the mailing list, http://groups.google.com/group/peewee-orm . If you would like to report a bug, `create a new issue <https://github.com/coleifer/peewee/issues/new>`_ on GitHub.
+
+Still want more info?
+---------------------
+
+.. image:: https://media.charlesleifer.com/blog/photos/wat.jpg
+
+I've written a number of blog posts about building applications and web-services with peewee (and usually Flask). If you'd like to see some real-life applications that use peewee, the following resources may be useful:
 
 * `Building a note-taking app with Flask and Peewee <https://charlesleifer.com/blog/saturday-morning-hack-a-little-note-taking-app-with-flask/>`_ as well as `Part 2 <https://charlesleifer.com/blog/saturday-morning-hacks-revisiting-the-notes-app/>`_ and `Part 3 <https://charlesleifer.com/blog/saturday-morning-hacks-adding-full-text-search-to-the-flask-note-taking-app/>`_.
 * `Analytics web service built with Flask and Peewee <https://charlesleifer.com/blog/saturday-morning-hacks-building-an-analytics-app-with-flask/>`_.
